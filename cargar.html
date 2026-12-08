@@ -292,7 +292,6 @@ function pintaMover(){
   var ds=h('select',{class:'inp','aria-label':'Correr horario'});
   [[0,'Sin cambio'],[-3,'3 horas antes'],[-2,'2 horas antes'],[-1,'1 hora antes'],[1,'1 hora después'],[2,'2 horas después'],[3,'3 horas después']].forEach(function(o){ds.appendChild(h('option',{value:String(o[0]),text:o[1]}))});
   var res=h('div');
-  m.appendChild(h('div',{class:'banner ok',text:'Se mueven las '+wa.length+' hora(s) de '+(t?t.nombre:S.tienda)+' del '+fechaTxt(S.fecha)+', todas juntas. Las horas que vinieron de Kobo no se mueven.'}));
   m.appendChild(h('label',{class:'hint',text:'Nueva fecha'}));m.appendChild(fd);
   m.appendChild(h('label',{class:'hint',text:'Correr todas las horas'}));m.appendChild(ds);
   var go=h('button',{class:'btn',text:'Aplicar a las '+wa.length+' horas',onclick:function(){
