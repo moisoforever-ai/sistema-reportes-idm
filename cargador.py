@@ -466,7 +466,7 @@ def init_cargador(app, G):
                     g = grupos[r[0]] = {'id': r[0], 'fecha': str(r[1])[:10], 'horario': r[2], 'empresa': r[3],
                                         'codigo': cod, 'tienda': r[5], 'prods': 0, 'visitas': r[13]}
                     orden.append(r[0])
-                if str(r[8]).strip().lower() not in ('sin productos', ''):
+                if str(r[8]).strip().lower() not in ('sin productos', 'no se observaron ventas', ''):
                     g['prods'] += 1
             todas = [grupos[i] for i in orden]
             hoy = datetime.now().date()
@@ -608,7 +608,7 @@ def init_cargador(app, G):
                            suc if emp == 'ddamasco' else '', suc if emp == 'ddaka' else '']
                 vis = b.get('visitas', '')
                 if not b.get('filas'):
-                    filas.append(comunes + ['Sin productos', '', '', '', '', vis])
+                    filas.append(comunes + ['No se observaron ventas', '', '', '', '', vis])
                     continue
                 for f in b['filas']:
                     filas.append(comunes + [('[MANUAL] ' if f.get('manual') else '') + str(f['producto']).strip(), str(f.get('marca') or 'N/D'),
@@ -668,7 +668,7 @@ def init_cargador(app, G):
             emp = TIENDAS.get(cod, (rs[0][3], ''))[0]
             filas = []
             for r in rs:
-                if str(r[8]).strip().lower() in ('sin productos', ''):
+                if str(r[8]).strip().lower() in ('sin productos', 'no se observaron ventas', ''):
                     continue
                 m = re.search(r'(\d+)', str(r[12]))
                 es_man = str(r[8]).strip().upper().startswith('[MANUAL]')

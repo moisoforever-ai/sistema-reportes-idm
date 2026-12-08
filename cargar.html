@@ -194,13 +194,27 @@ h1,.hero-c,.lnk,.sel,.rec .b b{color:var(--ac-t)}
       <div class="sel" id="sel"></div>
     </div>
     <div class="grp">
-      <span class="lbl"><b class="n">3</b>MENSAJES<em>Pega el texto de WhatsApp. Puedes pegar varias horas juntas.</em></span>
-      <label for="msg" style="position:absolute;left:-9999px">Mensaje de WhatsApp</label>
-      <textarea id="msg" class="inp" placeholder="Pega aquí el mensaje. Si hay varias horas, pégalas una debajo de otra."></textarea>
-      <div class="rowf">
-        <button class="btn" id="btn-analizar">Analizar mensaje</button>
-        <button class="btn2" id="btn-limpiar">Limpiar</button>
-        <span class="hint">Si una hora ya estaba cargada, se reemplaza (no se duplica).</span>
+      <span class="lbl"><b class="n">3</b>QUÉ PASÓ EN ESA HORA<em>Elige si hubo ventas (pegas el mensaje) o si no se observaron ventas.</em></span>
+      <div class="seg" id="modo" role="group" aria-label="Tipo de carga">
+        <button type="button" class="on" data-m="msg" aria-pressed="true">Pegar mensaje de WhatsApp</button>
+        <button type="button" data-m="sv" aria-pressed="false">No se observaron ventas</button>
+      </div>
+      <div id="modo-msg">
+        <label for="msg" style="position:absolute;left:-9999px">Mensaje de WhatsApp</label>
+        <textarea id="msg" class="inp" placeholder="Pega aquí el mensaje. Si hay varias horas, pégalas una debajo de otra."></textarea>
+        <div class="rowf">
+          <button class="btn" id="btn-analizar">Analizar mensaje</button>
+          <button class="btn2" id="btn-limpiar">Limpiar</button>
+          <span class="hint">Si una hora ya estaba cargada, se reemplaza (no se duplica).</span>
+        </div>
+      </div>
+      <div id="modo-sv" style="display:none">
+        <div class="banner ok" id="sv-resumen">Elige arriba la tienda, la fecha y el horario.</div>
+        <div class="rowf" style="margin-top:10px">
+          <button class="btn" id="btn-sv" type="button">Guardar: no se observaron ventas</button>
+          <span class="hint">Las visitas son opcionales: escríbelas arriba en «Visitas». Se verá en el Excel como «NO SE OBSERVARON VENTAS».</span>
+        </div>
+        <div id="res-sv"></div>
       </div>
     </div>
   </div>
@@ -223,7 +237,7 @@ h1,.hero-c,.lnk,.sel,.rec .b b{color:var(--ac-t)}
 <script>
 (function(){
 var EMP=[{id:'ddaka',n:'Daka'},{id:'ddamasco',n:'Damasco'},{id:'mmultimax',n:'Multimax'}];
-var S={empresa:'ddaka',busca:'',tienda:null,fecha:hoy(),tiendas:[],cargas:[],filtro:'todas',slot:null,hora:'',guarda:false,analisis:null,guardando:false,dias:10,ini:9,fin:19,solo:false,verMas:false};
+var S={modo:'msg',empresa:'ddaka',busca:'',tienda:null,fecha:hoy(),tiendas:[],cargas:[],filtro:'todas',slot:null,hora:'',guarda:false,analisis:null,guardando:false,dias:10,ini:9,fin:19,solo:false,verMas:false};
 function $(id){return document.getElementById(id)}
 function h(tag,props,kids){var e=document.createElement(tag);props=props||{};for(var k in props){if(k==='class')e.className=props[k];else if(k==='text')e.textContent=props[k];else if(k.slice(0,2)==='on')e.addEventListener(k.slice(2),props[k]);else if(props[k]!==false&&props[k]!==null)e.setAttribute(k,props[k]===true?'':props[k]);}(kids||[]).forEach(function(c){if(c==null)return;e.appendChild(typeof c==='string'?document.createTextNode(c):c)});return e}
 function hoy(){var d=new Date();return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2)}
@@ -296,6 +310,38 @@ function pintaMover(){
   m.appendChild(h('div',{class:'rowf',style:'margin-top:10px'},[go,h('button',{class:'btn2',text:'Cancelar',onclick:function(){S.moverAbierto=false;pintaMover()}})]));
   m.appendChild(res);
 }
+
+/* ---------- modo "no se observaron ventas" ---------- */
+function setModo(m){
+  S.modo=m;
+  document.querySelectorAll('#modo button').forEach(function(b){var on=b.getAttribute('data-m')===m;b.classList.toggle('on',on);b.setAttribute('aria-pressed',on?'true':'false')});
+  $('modo-msg').style.display=m==='msg'?'':'none';$('modo-sv').style.display=m==='sv'?'':'none';
+  if(m==='sv'){S.analisis=null;$('preview').style.display='none'}
+  resumenSV();
+}
+function resumenSV(){
+  var e=$('sv-resumen');if(!e)return;var t=tiendaObj(S.tienda);var f=$('res-sv');
+  if(!S.tienda||S.hora===''||S.hora===null||S.hora===undefined){e.className='banner warn';e.textContent='Falta elegir '+(!S.tienda?'la tienda':'el horario')+' (arriba, en el paso 2).';return}
+  var hh=parseInt(S.hora,10);
+  e.className='banner ok';e.textContent='Se registrará: '+(t?t.nombre:S.tienda)+' · '+fechaTxt(S.fecha)+' · '+horaTxt(hh)+' a '+horaTxt((hh+1)%24)+' → NO SE OBSERVARON VENTAS.';
+}
+function guardarSinVentas(){
+  var res=$('res-sv');
+  if(!S.tienda)return aviso(res,'err','Elige una tienda de la lista.');
+  if(S.hora===''||S.hora===null||S.hora===undefined)return aviso(res,'err','Elige el horario (casilla «Horario» o toca una hora en «Horas de la tienda»).');
+  if(!S.guarda)return aviso(res,'err','Todavía no está conectada la hoja de Google: no se puede guardar.');
+  var hh=parseInt(S.hora,10);var v=$('vis').value;
+  var ya=cargasTienda().filter(function(x){return horaInicio(x.horario)===hh})[0];
+  if(ya&&String(ya.id).indexOf('WA-')!==0)return aviso(res,'err','Esa hora ya viene de Kobo y no se puede cambiar aquí.');
+  if(ya&&!confirm('Esa hora ya tiene datos cargados. ¿Reemplazarla por «no se observaron ventas»?'))return;
+  var bt=$('btn-sv');bt.disabled=true;aviso(res,'ok','Guardando…');
+  api('/api/cargar/guardar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({codigo:S.tienda,fecha:S.fecha,bloques:[{horario:horarioDe(hh),visitas:v===''?'':parseInt(v,10),duplicada:false,sin_ventas:true,filas:[]}]})}).then(function(j){
+    bt.disabled=false;
+    if(!j.success)return aviso(res,'err',j.error||'No se pudo guardar.');
+    aviso(res,'ok','✔ Guardado: '+horaTxt(hh)+' a '+horaTxt((hh+1)%24)+' sin ventas.');
+    $('vis').value='';setHora(null);S.slot=null;resumenSV();cargarRecientes();
+  }).catch(function(){bt.disabled=false;aviso(res,'err','No hubo conexión con el servidor. No se guardó nada.')});
+}
 function pintaRecientes(){
   var f=$('filtros');f.innerHTML='';[{id:'todas',n:'Todas'}].concat(EMP.map(function(e){return{id:e.id,n:e.n}})).forEach(function(o){f.appendChild(h('button',{class:S.filtro===o.id?'on':'','aria-pressed':S.filtro===o.id?'true':'false',text:o.n,onclick:function(){S.filtro=o.id;pintaRecientes()}}))});
   var r=$('recientes');r.innerHTML='';
@@ -339,7 +385,7 @@ function pintaFaltantes(){
   });
   if(L.length>6)c.appendChild(h('button',{class:'lnk',text:S.verMas?'Ver menos':'Ver las '+L.length,style:'margin-top:8px',onclick:function(){S.verMas=!S.verMas;pintaFaltantes()}}));
 }
-function pinta(){pintaEmpresas();pintaTiendas();pintaSlots();pintaRecientes();pintaFaltantes()}
+function pinta(){pintaEmpresas();pintaTiendas();pintaSlots();pintaRecientes();pintaFaltantes();resumenSV()}
 
 /* ---------- vista previa ---------- */
 function aviso(el,cls,txt){el.innerHTML='';if(txt)el.appendChild(h('div',{class:'banner '+cls,text:txt}))}
@@ -421,9 +467,39 @@ function editarHora(id){
     pinta();pintaEditor();
   }).catch(function(){p.innerHTML='';p.appendChild(h('div',{class:'banner err',text:'No hubo conexión con el servidor.'}))});
 }
+
+/* ---------- llenar una hora a mano (sin mensaje de WhatsApp) ---------- */
+function horarioDe(h24){function f(x){x=((x%24)+24)%24;var s=x<12?'am':'pm';var y=x%12||12;return((y<10&&s==='am')?'0'+y:String(y))+'_00'+s}return f(h24)+'_'+f(h24+1)}
+function llenarAMano(){
+  if(!S.tienda)return alert('Primero elige una tienda de la lista.');
+  if(S.hora===''||S.hora===null)return alert('Elige el horario (la casilla "Horario") o toca una hora en "Horas de la tienda".');
+  var hh=parseInt(S.hora,10);
+  var ya=cargasTienda().filter(function(x){return horaInicio(x.horario)===hh})[0];
+  if(ya){
+    if(String(ya.id).indexOf('WA-')===0){if(confirm('Esa hora ya está cargada. ¿Quieres editarla?'))editarHora(ya.id);return}
+    return alert('Esa hora ya viene de Kobo y no se puede llenar aquí.');
+  }
+  var t=tiendaObj(S.tienda);var v=$('vis').value;
+  S.analisis={edicion:true,manual:true,codigo:S.tienda,empresa:S.empresa,tienda:t?t.nombre:S.tienda,avisos:[],bloques:[{horario:horarioDe(hh),visitas:v===''?'':parseInt(v,10),avisos:[],duplicada:false,sin_ventas:false,id_envio:null,filas:[]}]};
+  pintaEditor();$('preview').scrollIntoView({behavior:'smooth',block:'start'});
+}
+function buscadorManual(b){
+  var inp=h('input',{class:'inp',type:'text',placeholder:'Escribe el producto para buscarlo en la base (ej: nevera 9 pies)…','aria-label':'Buscar producto en la base',style:'width:100%'});
+  var lista=h('div',{class:'bus',style:'display:none'});var t=null;
+  function agrega(f){var base=b.filas.reduce(function(m,x){return Math.max(m,x.factura)},0);f.factura=base+1;f.cant=1;f.original='A mano';b.filas.push(f);pintaEditor()}
+  inp.addEventListener('input',function(){clearTimeout(t);var q=inp.value;t=setTimeout(function(){
+    if(q.trim().length<2){lista.style.display='none';return}
+    api('/api/cargar/buscar_producto?empresa='+encodeURIComponent(S.analisis.empresa)+'&q='+encodeURIComponent(q)).then(function(j){
+      lista.innerHTML='';var rs=(j.resultados||[]);
+      rs.forEach(function(r){lista.appendChild(h('button',{type:'button',onclick:function(){agrega({producto:r.producto,marca:r.marca||'N/D',precio:r.precio,estado:'OK',nota:'Elegido de la base',manual:false})}},[h('span',{text:r.producto}),h('b',{text:'$'+r.precio,style:'color:var(--ac-t)'})]))});
+      lista.appendChild(h('button',{type:'button',onclick:function(){agrega({producto:q.trim(),marca:'N/D',precio:0,estado:'OK',nota:'Escrito a mano: escribe su precio en la columna PRECIO.',manual:true})}},[h('span',{text:'Usar lo que escribí tal cual (no está en la base)'})]));
+      lista.style.display='';
+    })},300)});
+  return h('div',{class:'grp'},[h('span',{class:'lbl',text:'AGREGAR PRODUCTO DE LA BASE'}),inp,lista]);
+}
 function pintaEditor(){
   var p=$('preview');p.style.display='';p.innerHTML='';var A=S.analisis,b=A.bloques[0];
-  p.appendChild(h('div',{},[h('h2',{text:'Editar hora cargada'}),h('p',{class:'sub',text:A.tienda+' · '+horarioTxt(b.horario)+' · '+fechaTxt(S.fecha)+'. Cambia cantidades, quita o agrega productos y guarda: esta hora se reemplaza.'})]));
+  p.appendChild(h('div',{},[h('h2',{text:A.manual?'Llenar hora a mano':'Editar hora cargada'}),h('p',{class:'sub',text:A.tienda+' · '+horarioTxt(b.horario)+' · '+fechaTxt(S.fecha)+(A.manual?'. Busca cada producto en la base, ajusta cantidad y precio, y guarda.':'. Cambia cantidades, quita o agrega productos y guarda: esta hora se reemplaza.')})]));
   p.appendChild(h('div',{class:'rowf'},[h('span',{class:'hint',text:'Visitas'}),h('input',{class:'inp',type:'number',min:'0',value:String(b.visitas===''?'':b.visitas),'aria-label':'Visitas',style:'width:110px',oninput:function(e){b.visitas=e.target.value===''?'':parseInt(e.target.value,10)}})]));
   var tb=h('tbody');
   b.filas.forEach(function(f,i){
@@ -437,15 +513,16 @@ function pintaEditor(){
     tb.appendChild(tr);
   });
   if(b.filas.length)p.appendChild(h('div',{class:'tw'},[h('table',{},[h('thead',{},[h('tr',{},['FACTURA','CANT.','PRODUCTO EN LA BASE','PRECIO ($)',''].map(function(t){return h('th',{text:t})}))]),tb])]));
-  else p.appendChild(h('div',{class:'banner warn',text:'No quedan productos. Si guardas así, la hora queda registrada como "sin ventas".'}));
+  else p.appendChild(h('div',{class:'banner warn',text:'Aún no hay productos. Búscalos arriba. Si guardas así, la hora queda registrada como "sin ventas".'}));
   var ta=h('textarea',{class:'inp',placeholder:'¿Faltó algo? Escribe una línea por producto. Ej: 2 licuadora oster',style:'min-height:90px','aria-label':'Productos que faltaron'});
   var msg=h('div');
   p.appendChild(h('div',{class:'grp'},[h('span',{class:'lbl',text:'AGREGAR LO QUE FALTÓ'}),ta,h('div',{class:'rowf'},[h('button',{class:'btn2',text:'Agregar a la lista',onclick:function(){agregarAlEditor(ta,msg)}}),msg])]));
+  p.appendChild(buscadorManual(b));
   var acc=h('div',{class:'rowf'});
-  var bt=h('button',{class:'btn',text:'Guardar cambios',onclick:guardar});if(!S.guarda)bt.disabled=true;
+  var bt=h('button',{class:'btn',text:A.manual?'Guardar hora':'Guardar cambios',onclick:guardar});if(!S.guarda)bt.disabled=true;
   acc.appendChild(bt);
   acc.appendChild(h('button',{class:'btn2',text:'Cancelar',onclick:function(){S.analisis=null;p.style.display='none'}}));
-  acc.appendChild(h('button',{class:'lnk',text:'Borrar esta hora',style:'color:#ffb4ab;margin-left:auto',onclick:function(){borrarHora(b.id_envio)}}));
+  if(b.id_envio)acc.appendChild(h('button',{class:'lnk',text:'Borrar esta hora',style:'color:#ffb4ab;margin-left:auto',onclick:function(){borrarHora(b.id_envio)}}));
   p.appendChild(acc);p.appendChild(h('div',{id:'res'}));
 }
 function agregarAlEditor(ta,msg){
@@ -472,15 +549,17 @@ function borrarHora(id){
 function cargarRecientes(){api('/api/cargar/recientes?dias=14').then(function(j){if(j.success){S.cargas=j.cargas;pintaSlots();pintaRecientes();pintaFaltantes()}})}
 
 /* ---------- horario y visitas manuales ---------- */
-function setHora(v){S.hora=(v===null||v===undefined)?'':String(v);var e=$('hora');if(e)e.value=S.hora}
+function setHora(v){S.hora=(v===null||v===undefined)?'':String(v);var e=$('hora');if(e)e.value=S.hora;resumenSV()}
 (function(){var e=$('hora');e.appendChild(h('option',{value:'',text:'Del mensaje'}));
   for(var x=6;x<=22;x++)e.appendChild(h('option',{value:String(x),text:horaTxt(x)+' a '+horaTxt((x+1)%24)}));
-  e.addEventListener('change',function(){S.hora=e.value})})();
+  e.addEventListener('change',function(){S.hora=e.value;resumenSV()})})();
 /* ---------- arranque ---------- */
 $('fecha').value=S.fecha;
-$('fecha').addEventListener('input',function(e){S.fecha=e.target.value;S.slot=null;pintaSlots()});
+$('fecha').addEventListener('input',function(e){S.fecha=e.target.value;S.slot=null;pintaSlots();resumenSV()});
 $('busca').addEventListener('input',function(e){S.busca=e.target.value;pintaTiendas()});
 $('btn-analizar').addEventListener('click',analizar);
+document.querySelectorAll('#modo button').forEach(function(b){b.addEventListener('click',function(){setModo(b.getAttribute('data-m'))})});
+$('btn-sv').addEventListener('click',guardarSinVentas);
 $('btn-limpiar').addEventListener('click',function(){$('msg').value='';$('vis').value='';setHora(null);S.analisis=null;$('preview').style.display='none'});
 api('/api/cargar/config').then(function(j){
   if(!j.success){location.href='/login';return}
