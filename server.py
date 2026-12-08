@@ -1665,6 +1665,32 @@ def check_promo_status(producto_maestro, precio):
         
     return False, 'No Cesta Básica'
 
+def _normalizar_fecha_txt(v):
+    """Lleva cualquier fecha escrita como 2/2/2026, 02/2/2026, 2-2-2026 o 2026-02-02 al formato único dd/mm/aaaa
+    (con ceros), para que el mismo día no se cuente como estudios distintos. Si no la reconoce, la deja igual."""
+    if v is None:
+        return v
+    t = str(v).strip()
+    m = re.match(r'^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})(?:[ T].*)?$', t)
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), m.group(3)
+        if 1 <= d <= 31 and 1 <= mo <= 12:
+            return f"{d:02d}/{mo:02d}/{y}"
+        return t
+    m = re.match(r'^(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})(?:[ T].*)?$', t)
+    if m:
+        y, mo, d = m.group(1), int(m.group(2)), int(m.group(3))
+        if 1 <= d <= 31 and 1 <= mo <= 12:
+            return f"{d:02d}/{mo:02d}/{y}"
+    return t
+
+def _normalizar_fechas_df(df):
+    if df is None or 'Fecha' not in df.columns:
+        return df
+    df = df.copy()
+    df['Fecha'] = df['Fecha'].map(lambda x: x if pd.isna(x) else _normalizar_fecha_txt(x))
+    return df
+
 def fetch_data(gid_base=None, force_sync=False):
     global _cache_campo_data, _cache_campo_time, _cache_maestro_data, _cache_maestro_time
     
@@ -1747,6 +1773,7 @@ def fetch_data(gid_base=None, force_sync=False):
         prices_numeric = pd.to_numeric(prices, errors='coerce').fillna(0.0)
         df_maestro = df_maestro[prices_numeric > 0.0].copy()
         
+    df_campo = _normalizar_fechas_df(df_campo)
     return df_campo, df_maestro
 
 # --- LÓGICA COMPARTIDA ENTRE /api/generate Y /api/generate_observations ---
