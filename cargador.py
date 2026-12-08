@@ -684,6 +684,82 @@ def init_cargador(app, G):
             app.logger.error("hora: %s", e, exc_info=True)
             return jsonify({'success': False, 'error': str(e)}), 500
 
+    @bp.route('/api/cargar/mover', methods=['POST'])
+    def mover():
+        """Cambia la fecha y/o corre el horario de TODAS las horas de un estudio cargado desde
+        esta página (una tienda en una fecha), sin editar hora por hora."""
+        if not logueado():
+            return jsonify({'success': False, 'error': 'No autorizado'}), 401
+        if not sheets_configurado():
+            return jsonify({'success': False, 'error': 'Falta conectar la hoja de Google.'}), 503
+        try:
+            d = request.get_json(force=True) or {}
+            cod = (d.get('codigo') or '').strip().upper()
+            f_o = _fecha_ddmmyyyy(d.get('fecha'))
+            f_d = _fecha_ddmmyyyy(d.get('nueva_fecha')) or f_o
+            try:
+                desf = int(d.get('desfase') or 0)
+            except (TypeError, ValueError):
+                desf = 0
+            if cod not in TIENDAS or not f_o:
+                return jsonify({'success': False, 'error': 'Tienda o fecha inválida.'}), 400
+            if f_d == f_o and desf == 0:
+                return jsonify({'success': False, 'error': 'No cambiaste nada: elige otra fecha o corre el horario.'}), 400
+            if abs(desf) > 12:
+                return jsonify({'success': False, 'error': 'El desfase de horas es demasiado grande.'}), 400
+            pref_o = f"WA-{cod.replace('-', '')}-{f_o[6:]}{f_o[3:5]}{f_o[:2]}-"
+            pref_d = f"WA-{cod.replace('-', '')}-{f_d[6:]}{f_d[3:5]}{f_d[:2]}-"
+            hojas = [HOJA_TIPIFICACIONES] + ([HOJA_MANUAL] if ESCRIBIR_MANUAL else [])
+            plan = {}
+            ids_viejos, ids_nuevos = set(), set()
+            for h in hojas:
+                try:
+                    v = _leer_hoja(h, "A:N")
+                except Exception:
+                    if h == HOJA_TIPIFICACIONES:
+                        raise
+                    v = []
+                rs = [list(r) + [''] * (14 - len(r)) for r in v[1:] if r and str(r[0]).startswith(pref_o)]
+                existentes = {str(r[0]) for r in v[1:] if r}
+                nuevas = []
+                for r in rs:
+                    m = re.match(r'^(\d{1,2})_\d{2}(am|pm)', str(r[2]), re.I)
+                    if not m:
+                        continue
+                    ini = int(m.group(1)) % 12 + (12 if m.group(2).lower() == 'pm' else 0)
+                    ini2 = ini + desf
+                    if not 0 <= ini2 <= 23:
+                        return jsonify({'success': False, 'error': 'Al correr el horario alguna hora se sale del día (0 a 23).'}), 400
+                    hor2 = horario_de_hora(ini2)
+                    nid = pref_d + hor2
+                    ids_viejos.add(str(r[0])); ids_nuevos.add(nid)
+                    n = list(r)
+                    n[0], n[1], n[2] = nid, f_d, hor2
+                    nuevas.append(n)
+                plan[h] = (nuevas, existentes)
+            if not plan[HOJA_TIPIFICACIONES][0]:
+                return jsonify({'success': False, 'error': 'No hay horas cargadas desde esta página para esa tienda y fecha. (Las de Kobo no se pueden mover aquí.)'}), 404
+            for h, (nuevas, existentes) in plan.items():
+                choque = (ids_nuevos & existentes) - ids_viejos
+                if choque:
+                    return jsonify({'success': False, 'error': 'Ya hay horas cargadas en el destino (%d). Bórralas o elige otra fecha/horario.' % len(choque)}), 409
+            # no se debe mezclar: dos horas de origen que caigan en el mismo destino no pasa (desfase igual para todas)
+            for h, (nuevas, _) in plan.items():
+                if not nuevas:
+                    continue
+                _borrar_envios(h, ids_viejos)
+                _agregar_filas(h, nuevas)
+            try:
+                with G['_cache_lock']:
+                    G['_cache_campo_time'] = 0.0
+                    G['_cache_campo_data'] = None
+            except Exception:
+                pass
+            return jsonify({'success': True, 'horas': len(ids_viejos), 'filas': len(plan[HOJA_TIPIFICACIONES][0])})
+        except Exception as e:
+            app.logger.error("mover: %s", e, exc_info=True)
+            return jsonify({'success': False, 'error': str(e)}), 500
+
     @bp.route('/api/cargar/borrar', methods=['POST'])
     def borrar():
         if not logueado():

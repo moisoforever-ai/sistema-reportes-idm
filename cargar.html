@@ -128,6 +128,7 @@ main.layout{max-width:1480px;margin:0 auto;padding:24px 24px 56px;display:grid;g
 #aviso-config:empty{display:none}
 h1,.hero-c,.lnk,.sel,.rec .b b{color:var(--ac-t)}
 .btn,.seg button.on,nav a.on,.slot.ok,.lbl .n{color:#fff}
+.mover{display:flex;flex-direction:column;gap:8px}.mover .btn2{width:100%;font-size:12px;padding:10px 14px}.mover label{margin-top:4px}
 </style>
 </head>
 <body>
@@ -151,6 +152,7 @@ h1,.hero-c,.lnk,.sel,.rec .b b{color:var(--ac-t)}
     <div class="slots" id="slots"></div>
     <div class="leg"><span><i style="background:var(--ac)"></i>Cargada</span><span><i style="border:1.5px dashed #4a5268"></i>Falta</span></div>
     <div class="det" id="det">Toca una hora para ver el detalle.</div>
+    <div id="mover" class="mover"></div>
   </div>
   <div class="card">
     <div>
@@ -248,7 +250,7 @@ function cargasTienda(){return S.cargas.filter(function(c){return c.codigo===S.t
 function pintaSlots(){
   var c=$('slots');c.innerHTML='';var det=$('det');var t=tiendaObj(S.tienda);var cs=cargasTienda();
   $('tl-titulo').textContent=S.tienda?(S.tienda+' · '+(t?t.nombre:'')+' · '+fechaTxt(S.fecha)+(cs.length?' · '+cs.length+' horas cargadas':' · sin horas cargadas')):'Elige una tienda para ver qué horas faltan.';
-  if(!S.tienda){det.textContent='Toca una hora para ver el detalle.';return}
+  if(!S.tienda){det.textContent='Toca una hora para ver el detalle.';pintaMover();return}
   var min=8,max=20;cs.forEach(function(x){var a=horaInicio(x.horario);if(a!==null){if(a<min)min=a;if(a+1>max)max=a+1}});
   for(var hh=min;hh<max;hh++){(function(hh){
     var x=cs.filter(function(k){return horaInicio(k.horario)===hh})[0];
@@ -262,6 +264,37 @@ function pintaSlots(){
       if(String(x.id).indexOf('WA-')===0)det.appendChild(h('button',{class:'lnk',text:'Editar esta hora',onclick:function(){editarHora(x.id)}}));
       else det.appendChild(h('span',{class:'hint',text:'Viene de Kobo: no se edita aquí.'}));}
   }
+  pintaMover();
+}
+
+/* ---------- corregir fecha / horario de todo el estudio ---------- */
+function pintaMover(){
+  var m=$('mover');if(!m)return;m.innerHTML='';
+  var wa=cargasTienda().filter(function(x){return String(x.id).indexOf('WA-')===0});
+  if(!S.tienda||!wa.length){S.moverAbierto=false;return}
+  if(!S.moverAbierto){m.appendChild(h('button',{class:'btn2',text:'Corregir fecha u horario de todo el estudio',onclick:function(){S.moverAbierto=true;pintaMover()}}));return}
+  var t=tiendaObj(S.tienda);
+  var fd=h('input',{class:'inp',type:'date',value:S.fecha,'aria-label':'Nueva fecha'});
+  var ds=h('select',{class:'inp','aria-label':'Correr horario'});
+  [[0,'Sin cambio'],[-3,'3 horas antes'],[-2,'2 horas antes'],[-1,'1 hora antes'],[1,'1 hora después'],[2,'2 horas después'],[3,'3 horas después']].forEach(function(o){ds.appendChild(h('option',{value:String(o[0]),text:o[1]}))});
+  var res=h('div');
+  m.appendChild(h('div',{class:'banner ok',text:'Se mueven las '+wa.length+' hora(s) de '+(t?t.nombre:S.tienda)+' del '+fechaTxt(S.fecha)+', todas juntas. Las horas que vinieron de Kobo no se mueven.'}));
+  m.appendChild(h('label',{class:'hint',text:'Nueva fecha'}));m.appendChild(fd);
+  m.appendChild(h('label',{class:'hint',text:'Correr todas las horas'}));m.appendChild(ds);
+  var go=h('button',{class:'btn',text:'Aplicar a las '+wa.length+' horas',onclick:function(){
+    var nf=fd.value,des=parseInt(ds.value,10)||0;
+    if(!nf){aviso(res,'err','Elige la nueva fecha.');return}
+    if(nf===S.fecha&&des===0){aviso(res,'err','No cambiaste nada.');return}
+    if(!confirm('¿Mover '+wa.length+' hora(s) a '+fechaTxt(nf)+(des?' y correrlas '+des+' hora(s)':'')+'?'))return;
+    go.disabled=true;aviso(res,'ok','Moviendo…');
+    api('/api/cargar/mover',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({codigo:S.tienda,fecha:S.fecha,nueva_fecha:nf,desfase:des})}).then(function(j){
+      go.disabled=false;
+      if(!j.success){aviso(res,'err',j.error||'No se pudo mover.');return}
+      aviso(res,'ok','✔ Listo: '+j.horas+' hora(s) movidas.');S.moverAbierto=false;S.fecha=nf;$('fecha').value=nf;S.slot=null;cargarRecientes();
+    }).catch(function(){go.disabled=false;aviso(res,'err','No hubo conexión. No se cambió nada.')});
+  }});
+  m.appendChild(h('div',{class:'rowf',style:'margin-top:10px'},[go,h('button',{class:'btn2',text:'Cancelar',onclick:function(){S.moverAbierto=false;pintaMover()}})]));
+  m.appendChild(res);
 }
 function pintaRecientes(){
   var f=$('filtros');f.innerHTML='';[{id:'todas',n:'Todas'}].concat(EMP.map(function(e){return{id:e.id,n:e.n}})).forEach(function(o){f.appendChild(h('button',{class:S.filtro===o.id?'on':'','aria-pressed':S.filtro===o.id?'true':'false',text:o.n,onclick:function(){S.filtro=o.id;pintaRecientes()}}))});
