@@ -1684,6 +1684,22 @@ def _normalizar_fecha_txt(v):
             return f"{d:02d}/{mo:02d}/{y}"
     return t
 
+def _corregir_empresa_por_sucursal(df):
+    """Si la sucursal dice claramente de qué cadena es ("X - DAMASCO" / "DAKA X") pero la columna Empresa
+    dice otra cosa (error al llenar el formulario), manda la sucursal. Así el estudio no se parte en dos."""
+    if df is None or 'Empresa' not in df.columns or 'Sucursal' not in df.columns:
+        return df
+    suc = df['Sucursal'].astype(str).str.strip().str.upper()
+    emp = df['Empresa'].astype(str).str.strip().str.lower()
+    es_damasco = suc.str.endswith('- DAMASCO') & (emp != 'ddamasco')
+    es_daka = suc.str.startswith('DAKA ') & (emp != 'ddaka')
+    if not (es_damasco.any() or es_daka.any()):
+        return df
+    df = df.copy()
+    df.loc[es_damasco, 'Empresa'] = 'ddamasco'
+    df.loc[es_daka, 'Empresa'] = 'ddaka'
+    return df
+
 def _normalizar_fechas_df(df):
     if df is None or 'Fecha' not in df.columns:
         return df
@@ -1773,7 +1789,7 @@ def fetch_data(gid_base=None, force_sync=False):
         prices_numeric = pd.to_numeric(prices, errors='coerce').fillna(0.0)
         df_maestro = df_maestro[prices_numeric > 0.0].copy()
         
-    df_campo = _normalizar_fechas_df(df_campo)
+    df_campo = _corregir_empresa_por_sucursal(_normalizar_fechas_df(df_campo))
     return df_campo, df_maestro
 
 # --- LÓGICA COMPARTIDA ENTRE /api/generate Y /api/generate_observations ---
