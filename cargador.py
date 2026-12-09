@@ -375,6 +375,21 @@ def _agregar_filas(nombre_hoja, filas):
 # ---------------------------------------------------------------------------
 # INIT: registra las rutas usando las funciones que ya existen en server.py
 # ---------------------------------------------------------------------------
+def _hora_ini(horario):
+    """Hora de inicio (0-23) de un horario tipo 9_00am_10_00am; None si no se reconoce."""
+    m = re.match(r'^\s*(\d{1,2})_\d{2}\s*(am|pm)', str(horario), re.I)
+    return None if not m else int(m.group(1)) % 12 + (12 if m.group(2).lower() == 'pm' else 0)
+
+
+def _cod_fila(r):
+    """Código de tienda de una fila (acepta AW*35, aw-35, etc.; si no, lo busca por el nombre de la sucursal)."""
+    cod = re.sub(r'^([A-Z]{2})[\s*_.\-]*0*(\d+)$', r'\1-\2', str(r[4]).strip().upper())
+    if cod not in TIENDAS:
+        por_nombre = {s: c for c, (e, s) in TIENDAS.items()}
+        cod = por_nombre.get(str(r[5]).strip()) or cod
+    return cod
+
+
 def init_cargador(app, G):
     """G = globals() de server.py (para reutilizar el emparejamiento y las bases de precios)."""
     import pandas as pd
@@ -466,9 +481,28 @@ def init_cargador(app, G):
                     g = grupos[r[0]] = {'id': r[0], 'fecha': str(r[1])[:10], 'horario': r[2], 'empresa': r[3],
                                         'codigo': cod, 'tienda': r[5], 'prods': 0, 'visitas': r[13]}
                     orden.append(r[0])
+                if str(r[8]).strip().upper().startswith('[ANULADA]'):
+                    g['anulada'] = True
+                    continue
                 if str(r[8]).strip().lower() not in ('sin productos', 'no se observaron ventas', ''):
                     g['prods'] += 1
             todas = [grupos[i] for i in orden]
+            # Una hora corregida desde esta página (WA-) manda sobre la de Kobo de la misma tienda/fecha/hora.
+            def _k(g):
+                return (g['codigo'], _a_fecha(g['fecha']), _hora_ini(g['horario']))
+            wa_k = {_k(g) for g in todas if str(g['id']).startswith('WA-')}
+            kobo_k = {_k(g) for g in todas if not str(g['id']).startswith('WA-')}
+            nuevas = []
+            for g in todas:
+                es_wa = str(g['id']).startswith('WA-')
+                if g.get('anulada'):
+                    continue
+                if not es_wa and _k(g) in wa_k:
+                    continue
+                if es_wa and _k(g) in kobo_k:
+                    g['corrige_kobo'] = True
+                nuevas.append(g)
+            todas = nuevas
             hoy = datetime.now().date()
             fechas = [d for d in (_a_fecha(g['fecha']) for g in todas) if d]
             # la ventana se mide hacia atrás desde la fecha más reciente cargada (o hoy, lo que sea mayor)
@@ -655,8 +689,9 @@ def init_cargador(app, G):
         if not logueado():
             return jsonify({'success': False, 'error': 'No autorizado'}), 401
         hid = (request.args.get('id') or '').strip()
-        if not hid.startswith('WA-'):
-            return jsonify({'success': False, 'error': 'Esta hora vino del formulario de Kobo y no se puede editar aquí.'}), 400
+        if not hid:
+            return jsonify({'success': False, 'error': 'Falta el id de la hora.'}), 400
+        desde_kobo = not hid.startswith('WA-')
         if not sheets_configurado():
             return jsonify({'success': False, 'error': 'Falta conectar la hoja de Google.'}), 503
         try:
@@ -664,7 +699,7 @@ def init_cargador(app, G):
             rs = [list(r) + [''] * (14 - len(r)) for r in v[1:] if r and r[0] == hid]
             if not rs:
                 return jsonify({'success': False, 'error': 'No encontré esa hora en la hoja.'}), 404
-            cod = rs[0][4]
+            cod = _cod_fila(rs[0])
             emp = TIENDAS.get(cod, (rs[0][3], ''))[0]
             filas = []
             for r in rs:
@@ -678,7 +713,8 @@ def init_cargador(app, G):
                               'precio': _num(r[11]), 'estado': 'OK', 'nota': 'Escrito a mano' if es_man else '',
                               'manual': es_man})
             return jsonify({'success': True, 'codigo': cod, 'empresa': emp, 'tienda': _nombre_corto(emp, rs[0][5]),
-                            'fecha': str(rs[0][1])[:10], 'horario': rs[0][2], 'visitas': rs[0][13], 'id_envio': hid,
+                            'fecha': _fecha_ddmmyyyy(str(rs[0][1])[:10]) or str(rs[0][1])[:10], 'horario': rs[0][2], 'visitas': rs[0][13],
+                            'id_envio': None if desde_kobo else hid, 'desde_kobo': desde_kobo,
                             'filas': filas})
         except Exception as e:
             app.logger.error("hora: %s", e, exc_info=True)
@@ -686,8 +722,9 @@ def init_cargador(app, G):
 
     @bp.route('/api/cargar/mover', methods=['POST'])
     def mover():
-        """Cambia la fecha y/o corre el horario de TODAS las horas de un estudio cargado desde
-        esta página (una tienda en una fecha), sin editar hora por hora."""
+        """Cambia la fecha y/o corre el horario de TODAS las horas de un estudio (una tienda en una fecha).
+        Las horas cargadas desde esta página se mueven; las de Kobo se copian al destino como horas propias
+        y las originales de Kobo quedan "anuladas" (la hoja de Kobo no se toca)."""
         if not logueado():
             return jsonify({'success': False, 'error': 'No autorizado'}), 401
         if not sheets_configurado():
@@ -707,11 +744,21 @@ def init_cargador(app, G):
                 return jsonify({'success': False, 'error': 'No cambiaste nada: elige otra fecha o corre el horario.'}), 400
             if abs(desf) > 12:
                 return jsonify({'success': False, 'error': 'El desfase de horas es demasiado grande.'}), 400
-            pref_o = f"WA-{cod.replace('-', '')}-{f_o[6:]}{f_o[3:5]}{f_o[:2]}-"
-            pref_d = f"WA-{cod.replace('-', '')}-{f_d[6:]}{f_d[3:5]}{f_d[:2]}-"
+            emp, suc = TIENDAS[cod]
+            cc = cod.replace('-', '')
+            pref_o = f"WA-{cc}-{f_o[6:]}{f_o[3:5]}{f_o[:2]}-"
+            pref_d = f"WA-{cc}-{f_d[6:]}{f_d[3:5]}{f_d[:2]}-"
             hojas = [HOJA_TIPIFICACIONES] + ([HOJA_MANUAL] if ESCRIBIR_MANUAL else [])
-            plan = {}
-            ids_viejos, ids_nuevos = set(), set()
+            pad = lambda r: list(r) + [''] * (14 - len(r))
+
+            def destino(ini):
+                ini2 = ini + desf
+                if not 0 <= ini2 <= 23:
+                    return None
+                return ini2, horario_de_hora(ini2)
+
+            # --- filas WA de cada hoja
+            plan, ids_viejos, ids_nuevos, wa_hi = {}, set(), set(), set()
             for h in hojas:
                 try:
                     v = _leer_hoja(h, "A:N")
@@ -719,43 +766,98 @@ def init_cargador(app, G):
                     if h == HOJA_TIPIFICACIONES:
                         raise
                     v = []
-                rs = [list(r) + [''] * (14 - len(r)) for r in v[1:] if r and str(r[0]).startswith(pref_o)]
+                rs = [pad(r) for r in v[1:] if r and str(r[0]).startswith(pref_o)]
                 existentes = {str(r[0]) for r in v[1:] if r}
                 nuevas = []
                 for r in rs:
-                    m = re.match(r'^(\d{1,2})_\d{2}(am|pm)', str(r[2]), re.I)
-                    if not m:
+                    ini = _hora_ini(r[2])
+                    if ini is None:
                         continue
-                    ini = int(m.group(1)) % 12 + (12 if m.group(2).lower() == 'pm' else 0)
-                    ini2 = ini + desf
-                    if not 0 <= ini2 <= 23:
+                    dd = destino(ini)
+                    if dd is None:
                         return jsonify({'success': False, 'error': 'Al correr el horario alguna hora se sale del día (0 a 23).'}), 400
-                    hor2 = horario_de_hora(ini2)
-                    nid = pref_d + hor2
+                    nid = pref_d + dd[1]
                     ids_viejos.add(str(r[0])); ids_nuevos.add(nid)
-                    n = list(r)
-                    n[0], n[1], n[2] = nid, f_d, hor2
+                    if h == HOJA_TIPIFICACIONES:
+                        wa_hi.add(ini)
+                    n = list(r); n[0], n[1], n[2] = nid, f_d, dd[1]
                     nuevas.append(n)
                 plan[h] = (nuevas, existentes)
-            if not plan[HOJA_TIPIFICACIONES][0]:
-                return jsonify({'success': False, 'error': 'No hay horas cargadas desde esta página para esa tienda y fecha. (Las de Kobo no se pueden mover aquí.)'}), 404
+
+            # --- horas de Kobo de esa tienda y fecha
+            v_t = _leer_hoja(HOJA_TIPIFICACIONES, "A:N")
+            filas_t = [pad(r) for r in v_t[1:] if r]
+            def fecha_fila(r):
+                return _fecha_ddmmyyyy(str(r[1])[:10]) or str(r[1])[:10]
+            kobo_o, kobo_dest = {}, {}
+            for r in filas_t:
+                if str(r[0]).startswith('WA-'):
+                    continue
+                ini = _hora_ini(r[2])
+                if ini is None or _cod_fila(r) != cod:
+                    continue
+                if fecha_fila(r) == f_o:
+                    kobo_o.setdefault(ini, []).append(r)
+                if fecha_fila(r) == f_d:
+                    kobo_dest.setdefault(ini, []).append(r)
+            if not plan[HOJA_TIPIFICACIONES][0] and not kobo_o:
+                return jsonify({'success': False, 'error': 'No hay horas cargadas para esa tienda y fecha.'}), 404
+
+            extras, nuevos_slots = [], set()
+            for ini, rs in kobo_o.items():
+                if ini in wa_hi:
+                    continue          # esa hora ya tiene versión propia: se movió arriba
+                dd = destino(ini)
+                if dd is None:
+                    return jsonify({'success': False, 'error': 'Al correr el horario alguna hora se sale del día (0 a 23).'}), 400
+                nid = pref_d + dd[1]
+                ids_nuevos.add(nid)
+                for r in rs:
+                    n = list(r)
+                    n[0], n[1], n[2] = nid, f_d, dd[1]
+                    n[3], n[4], n[5] = emp, cod, suc
+                    n[6] = suc if emp == 'ddamasco' else ''
+                    n[7] = suc if emp == 'ddaka' else ''
+                    extras.append(n)
+            for ini in wa_hi:
+                nuevos_slots.add((f_d, destino(ini)[0]))
+            for ini in kobo_o:
+                if ini not in wa_hi:
+                    nuevos_slots.add((f_d, destino(ini)[0]))
+
+            # --- el destino no debe tener ya datos
+            viejos_slots = {(f_o, i) for i in set(kobo_o) | wa_hi}
+            for (f, i) in nuevos_slots:
+                if (f, i) in viejos_slots:
+                    continue
+                if i in kobo_dest and f == f_d:
+                    return jsonify({'success': False, 'error': 'Ya hay horas de Kobo en el destino. Elige otra fecha/horario.'}), 409
             for h, (nuevas, existentes) in plan.items():
                 choque = (ids_nuevos & existentes) - ids_viejos
                 if choque:
                     return jsonify({'success': False, 'error': 'Ya hay horas cargadas en el destino (%d). Bórralas o elige otra fecha/horario.' % len(choque)}), 409
-            # no se debe mezclar: dos horas de origen que caigan en el mismo destino no pasa (desfase igual para todas)
-            for h, (nuevas, _) in plan.items():
-                if not nuevas:
+
+            # --- anular las horas de Kobo del origen que ya no tienen datos en ese lugar
+            for ini, rs in kobo_o.items():
+                if (f_o, ini) in nuevos_slots:
                     continue
-                _borrar_envios(h, ids_viejos)
-                _agregar_filas(h, nuevas)
+                hor = horario_de_hora(ini)
+                extras.append([pref_o + hor, f_o, hor, emp, cod, suc,
+                               suc if emp == 'ddamasco' else '', suc if emp == 'ddaka' else '',
+                               '[ANULADA]', '', '', '', '', ''])
+
+            for h, (nuevas, _) in plan.items():
+                if ids_viejos:
+                    _borrar_envios(h, ids_viejos)
+                if nuevas or extras:
+                    _agregar_filas(h, nuevas + extras)
             try:
                 with G['_cache_lock']:
                     G['_cache_campo_time'] = 0.0
                     G['_cache_campo_data'] = None
             except Exception:
                 pass
-            return jsonify({'success': True, 'horas': len(ids_viejos), 'filas': len(plan[HOJA_TIPIFICACIONES][0])})
+            return jsonify({'success': True, 'horas': len(ids_nuevos), 'filas': len(plan[HOJA_TIPIFICACIONES][0]) + len(extras)})
         except Exception as e:
             app.logger.error("mover: %s", e, exc_info=True)
             return jsonify({'success': False, 'error': str(e)}), 500

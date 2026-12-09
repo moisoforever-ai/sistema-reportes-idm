@@ -275,8 +275,9 @@ function pintaSlots(){
   else{var x=cs.filter(function(k){return horaInicio(k.horario)===S.slot})[0];
     det.appendChild(document.createTextNode(horaTxt(S.slot)+' a '+horaTxt((S.slot+1)%24)+': '+(x?x.prods+' productos y '+x.visitas+' visitas ya cargados.':'todavía no se ha cargado. Pega su mensaje a la izquierda.')));
     if(x){det.appendChild(document.createElement('br'));
-      if(String(x.id).indexOf('WA-')===0)det.appendChild(h('button',{class:'lnk',text:'Editar esta hora',onclick:function(){editarHora(x.id)}}));
-      else det.appendChild(h('span',{class:'hint',text:'Viene de Kobo: no se edita aquí.'}));}
+      det.appendChild(h('button',{class:'lnk',text:'Editar esta hora',onclick:function(){editarHora(x.id)}}));
+      if(String(x.id).indexOf('WA-')!==0)det.appendChild(h('span',{class:'hint',text:'  · Viene de Kobo: al guardar se crea tu versión corregida.'}));
+      else if(x.corrige_kobo)det.appendChild(h('span',{class:'hint',text:'  · Corregida desde Kobo.'}));}
   }
   pintaMover();
 }
@@ -284,7 +285,7 @@ function pintaSlots(){
 /* ---------- corregir fecha / horario de todo el estudio ---------- */
 function pintaMover(){
   var m=$('mover');if(!m)return;m.innerHTML='';
-  var wa=cargasTienda().filter(function(x){return String(x.id).indexOf('WA-')===0});
+  var wa=cargasTienda();
   if(!S.tienda||!wa.length){S.moverAbierto=false;return}
   if(!S.moverAbierto){m.appendChild(h('button',{class:'btn2',text:'Corregir fecha u horario de todo el estudio',onclick:function(){S.moverAbierto=true;pintaMover()}}));return}
   var t=tiendaObj(S.tienda);
@@ -462,7 +463,7 @@ function editarHora(id){
     p.innerHTML='';
     if(!j.success){p.appendChild(h('div',{class:'banner err',text:j.error||'No pude abrir esa hora.'}));return}
     S.empresa=j.empresa;S.tienda=j.codigo;S.fecha=isoFecha(j.fecha);$('fecha').value=S.fecha;
-    S.analisis={edicion:true,codigo:j.codigo,empresa:j.empresa,tienda:j.tienda,avisos:[],bloques:[{horario:j.horario,visitas:j.visitas,avisos:[],duplicada:false,sin_ventas:false,id_envio:j.id_envio,filas:j.filas}]};
+    S.analisis={edicion:true,codigo:j.codigo,empresa:j.empresa,tienda:j.tienda,avisos:[],bloques:[{horario:j.horario,visitas:j.visitas,avisos:[],duplicada:false,sin_ventas:false,id_envio:j.id_envio,desde_kobo:!!j.desde_kobo,filas:j.filas}]};
     pinta();pintaEditor();
   }).catch(function(){p.innerHTML='';p.appendChild(h('div',{class:'banner err',text:'No hubo conexión con el servidor.'}))});
 }
@@ -498,7 +499,7 @@ function buscadorManual(b){
 }
 function pintaEditor(){
   var p=$('preview');p.style.display='';p.innerHTML='';var A=S.analisis,b=A.bloques[0];
-  p.appendChild(h('div',{},[h('h2',{text:A.manual?'Llenar hora a mano':'Editar hora cargada'}),h('p',{class:'sub',text:A.tienda+' · '+horarioTxt(b.horario)+' · '+fechaTxt(S.fecha)+(A.manual?'. Busca cada producto en la base, ajusta cantidad y precio, y guarda.':'. Cambia cantidades, quita o agrega productos y guarda: esta hora se reemplaza.')})]));
+  p.appendChild(h('div',{},[h('h2',{text:A.manual?'Llenar hora a mano':'Editar hora cargada'}),h('p',{class:'sub',text:A.tienda+' · '+horarioTxt(b.horario)+' · '+fechaTxt(S.fecha)+(A.manual?'. Busca cada producto en la base, ajusta cantidad y precio, y guarda.':(b.desde_kobo?'. Esta hora viene de Kobo: al guardar se crea tu versión corregida y el reporte usa la tuya (la de Kobo queda intacta).':'. Cambia cantidades, quita o agrega productos y guarda: esta hora se reemplaza.'))})]));
   p.appendChild(h('div',{class:'rowf'},[h('span',{class:'hint',text:'Visitas'}),h('input',{class:'inp',type:'number',min:'0',value:String(b.visitas===''?'':b.visitas),'aria-label':'Visitas',style:'width:110px',oninput:function(e){b.visitas=e.target.value===''?'':parseInt(e.target.value,10)}})]));
   var tb=h('tbody');
   b.filas.forEach(function(f,i){

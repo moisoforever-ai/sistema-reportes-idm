@@ -1700,6 +1700,36 @@ def _corregir_empresa_por_sucursal(df):
     df.loc[es_daka, 'Empresa'] = 'ddaka'
     return df
 
+def _aplicar_correcciones_kobo(df):
+    """Si una hora de Kobo fue corregida desde /cargar (existe una fila WA- de la misma tienda, fecha y hora),
+    el reporte usa SOLO la versión corregida. Las filas "[ANULADA]" (hora de Kobo movida de fecha/horario)
+    hacen desaparecer la hora de Kobo original. Las horas de Kobo sin corregir se usan tal cual."""
+    if df is None or 'ID_Envio' not in df.columns or 'Horario' not in df.columns:
+        return df
+    ids = df['ID_Envio'].astype(str)
+    es_wa = ids.str.startswith('WA-')
+    if not es_wa.any():
+        return df
+    suc = df['Sucursal'].astype(str).str.strip().str.upper() if 'Sucursal' in df.columns else pd.Series('', index=df.index)
+    if 'Codigo_Tienda' in df.columns:
+        cod = df['Codigo_Tienda'].astype(str).str.strip().str.upper().str.replace(r'^([A-Z]{2})[\s*_.\-]*0*(\d+)$', r'\1-\2', regex=True)
+    else:
+        cod = suc
+    # códigos de Kobo ilegibles: se completan con el código que tiene esa sucursal en las filas WA-
+    nombre_a_cod = dict(zip(suc[es_wa], cod[es_wa]))
+    ilegible = ~cod.str.match(r'^[A-Z]{2}-\d+$')
+    cod = cod.where(~ilegible, suc.map(nombre_a_cod).fillna(suc))
+    hi = df['Horario'].astype(str).str.extract(r'^\s*(\d{1,2})_\d{2}\s*(am|pm)', flags=re.IGNORECASE)
+    ini = (pd.to_numeric(hi[0], errors='coerce') % 12) + (hi[1].str.lower().eq('pm') * 12)
+    clave = cod + '|' + df['Fecha'].astype(str).str.strip() + '|' + ini.astype(str)
+    claves_wa = set(clave[es_wa])
+    quitar = (~es_wa) & clave.isin(claves_wa)
+    anuladas = es_wa & df['Producto'].astype(str).str.strip().str.upper().str.startswith('[ANULADA]')
+    n = int((quitar | anuladas).sum())
+    if n:
+        app.logger.info("Correcciones de Kobo: %d filas de Kobo reemplazadas/anuladas, %d filas marcador", int(quitar.sum()), int(anuladas.sum()))
+    return df[~(quitar | anuladas)]
+
 def _normalizar_fechas_df(df):
     if df is None or 'Fecha' not in df.columns:
         return df
@@ -1789,7 +1819,7 @@ def fetch_data(gid_base=None, force_sync=False):
         prices_numeric = pd.to_numeric(prices, errors='coerce').fillna(0.0)
         df_maestro = df_maestro[prices_numeric > 0.0].copy()
         
-    df_campo = _corregir_empresa_por_sucursal(_normalizar_fechas_df(df_campo))
+    df_campo = _aplicar_correcciones_kobo(_corregir_empresa_por_sucursal(_normalizar_fechas_df(df_campo)))
     return df_campo, df_maestro
 
 # --- LÓGICA COMPARTIDA ENTRE /api/generate Y /api/generate_observations ---
