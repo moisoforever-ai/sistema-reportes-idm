@@ -1737,6 +1737,8 @@ def _normalizar_fechas_df(df):
     df['Fecha'] = df['Fecha'].map(lambda x: x if pd.isna(x) else _normalizar_fecha_txt(x))
     return df
 
+_MAESTRO_RED = {}   # gid -> True si el catálogo en memoria vino de Google (no del respaldo en disco)
+
 def fetch_data(gid_base=None, force_sync=False):
     global _cache_campo_data, _cache_campo_time, _cache_maestro_data, _cache_maestro_time
     
@@ -1801,7 +1803,9 @@ def fetch_data(gid_base=None, force_sync=False):
                 df_maestro.to_csv(cache_maestro, index=False)
                 _cache_maestro_data[gid_base] = df_maestro
                 _cache_maestro_time[gid_base] = now
+                _MAESTRO_RED[gid_base] = True
             except Exception as e:
+                _MAESTRO_RED[gid_base] = False
                 app.logger.warning(f"Error fetching df_maestro for {gid_base}: {e}. Trying to load from disk cache...")
                 if os.path.exists(cache_maestro):
                     try:
@@ -1829,7 +1833,7 @@ def fetch_data(gid_base=None, force_sync=False):
 # por hora + asignación de WS2_ROW entre el filtrado y el matching, y ese paso no le
 # aplica a /api/generate_observations.)
 
-def filtrar_datos_reporte(fecha, empresa_input, sucursal, hora_apertura_str, hora_cierre_str):
+def filtrar_datos_reporte(fecha, empresa_input, sucursal, hora_apertura_str, hora_cierre_str, fecha_precios=None):
     """
     Mapea la empresa recibida al identificador interno, carga los datos (Google Sheets
     o caché) y filtra df_campo por fecha, empresa, sucursal y hora de cierre.
@@ -1859,6 +1863,18 @@ def filtrar_datos_reporte(fecha, empresa_input, sucursal, hora_apertura_str, hor
 
     # Load sheets
     df_campo, df_maestro = fetch_data(gid_base=gid_base)
+
+    # HISTORIAL DE PRECIOS (precios.py): se guarda cualquier cambio del catálogo con la
+    # fecha de hoy y se usan los precios vigentes en la fecha del estudio (o en la
+    # fecha que el usuario eligió en "Precios de"). Si algo falla, quedan los actuales.
+    try:
+        import precios as _precios
+        if _MAESTRO_RED.get(gid_base):
+            _precios.registrar_si_cambio(empresa, df_maestro)
+        df_maestro, _fecha_precios_ef = _precios.aplicar_a_df(df_maestro, empresa, fecha, fecha_precios)
+        app.logger.info("Precios del reporte: fecha de estudio %s, precios vigentes al %s", fecha, _fecha_precios_ef or 'catálogo actual')
+    except Exception:
+        app.logger.warning("Historial de precios no aplicado", exc_info=True)
 
     # Mapeos de precios y marcas
     prices = df_maestro['PRECIO DE REFERENCIA'].astype(str).str.replace(' ', '').str.replace(',', '.')
@@ -2683,7 +2699,7 @@ def generate_report():
         # (fix limpieza de código: esta carga + filtrado + matching estaba duplicada
         # casi línea por línea con /api/generate_observations; ver informe de
         # auditoría sección 4.2. Ahora ambos endpoints usan las mismas dos funciones.)
-        ctx = filtrar_datos_reporte(fecha, empresa_input, sucursal, hora_apertura_str, hora_cierre_str)
+        ctx = filtrar_datos_reporte(fecha, empresa_input, sucursal, hora_apertura_str, hora_cierre_str, data.get('fecha_precios'))
         if ctx is None:
             return jsonify({'success': False, 'error': 'No se encontraron registros para los parámetros seleccionados.'}), 404
 
@@ -4019,7 +4035,7 @@ def generate_observations():
 
         # (fix limpieza de código: mismo criterio que en /api/generate — ver informe de
         # auditoría sección 4.2.)
-        ctx = filtrar_datos_reporte(fecha, empresa_input, sucursal, hora_apertura_str, hora_cierre_str)
+        ctx = filtrar_datos_reporte(fecha, empresa_input, sucursal, hora_apertura_str, hora_cierre_str, data.get('fecha_precios'))
         if ctx is None:
             return jsonify({'success': False, 'error': 'No se encontraron registros para los parámetros seleccionados.'}), 404
 
@@ -4290,6 +4306,7 @@ def sync_database():
         
         base_dir = os.path.dirname(os.path.abspath(__file__))
         now = time.time()
+        _dfs_sync = {}
         
         # FIX CONCURRENCIA: mismo lock que usa fetch_data(), para que un /api/sync no
         # pueda pisar la caché a mitad de una lectura que esté haciendo otro request.
@@ -4327,8 +4344,21 @@ def sync_database():
                     
                 _cache_maestro_data[gid] = df_maestro_clean
                 _cache_maestro_time[gid] = now
-            
-        return jsonify({'success': True, 'message': 'Base de datos sincronizada con éxito.'})
+                _MAESTRO_RED[gid] = True
+                _dfs_sync[{GID_BASE_DAKA: 'ddaka', GID_BASE_DAMASCO: 'ddamasco', GID_BASE_MULTIMAX: 'mmultimax'}[gid]] = df_maestro_clean
+
+        # Historial de precios: si hubo cambios en el catálogo, quedan guardados con la fecha de hoy.
+        _msg_precios = ''
+        try:
+            import precios as _precios
+            _res = _precios.registrar(_dfs_sync)
+            _n = sum(v['nuevos'] + v['cambios'] + v['retirados'] for v in _res.values())
+            if _n:
+                _msg_precios = f' Se guardaron {_n} cambios de precios en el historial.'
+        except Exception:
+            app.logger.warning("No se pudo guardar el historial de precios", exc_info=True)
+
+        return jsonify({'success': True, 'message': 'Base de datos sincronizada con éxito.' + _msg_precios})
     except Exception as e:
         # Fix: mismo criterio — sin traceback en la respuesta al cliente.
         app.logger.error("Exception in sync_database", exc_info=True)
@@ -4337,6 +4367,10 @@ def sync_database():
 # --- Cargador de mensajes de WhatsApp (página /cargar) ---
 from cargador import init_cargador
 init_cargador(app, globals())
+
+# Historial de precios (página /precios y selector "Precios de")
+from precios import init_precios
+init_precios(app, globals())
 
 if __name__ == '__main__':
     # FIX SEGURIDAD: debug=True fijo exponía el debugger interactivo de Werkzeug
