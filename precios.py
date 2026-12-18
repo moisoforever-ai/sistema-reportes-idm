@@ -31,6 +31,8 @@ from flask import jsonify, request, Response
 HOJA = 'HISTORIAL_PRECIOS'
 ENCABEZADO = ['Fecha', 'Empresa', 'Producto', 'Marca', 'Precio']
 EMPRESAS = ['ddaka', 'ddamasco', 'mmultimax']
+HOJA_CTRL = 'HISTORIAL_CONTROL'     # una fila por cada revisión del catálogo (aunque no haya cambios)
+ENC_CTRL = ['Fecha', 'Hora', 'Empresa', 'Cambios', 'Origen']
 _TTL = 120
 
 _lock = threading.RLock()
@@ -121,6 +123,49 @@ def _agregar(filas):
          json={"values": filas})
     with _lock:
         _cache["t"] = 0.0
+
+
+def _registrar_revision(resumen, origen):
+    """Anota que hoy se revisó el catálogo (haya o no cambios). Nunca debe romper nada."""
+    try:
+        from cargador import _api, _ids_hojas
+        if HOJA_CTRL not in _ids_hojas():
+            _api('POST', ':batchUpdate', json={"requests": [{"addSheet": {"properties": {"title": HOJA_CTRL}}}]})
+            _api('PUT', f"/values/{quote(HOJA_CTRL + '!A1')}?valueInputOption=RAW", json={"values": [ENC_CTRL]})
+        ahora = datetime.now(timezone(timedelta(hours=-4)))
+        filas = [[ahora.strftime('%Y-%m-%d'), ahora.strftime('%H:%M'), emp,
+                  v['nuevos'] + v['cambios'] + v['retirados'], origen] for emp, v in resumen.items()]
+        if filas:
+            _api('POST', f"/values/{quote(HOJA_CTRL + '!A:E')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS",
+                 json={"values": filas})
+    except Exception as e:
+        print(f"[precios] no se pudo anotar la revisión: {e}", flush=True)
+
+
+def estado():
+    """Por empresa: fecha del último cambio de precios guardado y última revisión del catálogo."""
+    h = historial(forzar=True) or {}
+    rev = {}
+    try:
+        from cargador import _api
+        try:
+            j = _api('GET', f"/values/{quote(HOJA_CTRL + '!A:E')}?valueRenderOption=UNFORMATTED_VALUE")
+            for f in (j.get('values', [])[1:]):
+                f = list(f) + [''] * (5 - len(f))
+                iso = a_iso(f[0])
+                if iso:
+                    rev[emp_clave(f[2])] = {'fecha': iso, 'hora': str(f[1]), 'cambios': f[3]}   # la última fila manda
+        except RuntimeError:
+            pass                                    # la hoja de control todavía no existe
+    except Exception as e:
+        print(f"[precios] no se pudo leer el control: {e}", flush=True)
+    hoy = hoy_iso()
+    out = {}
+    for emp in EMPRESAS:
+        fechas = {r[0] for regs in h.get(emp, {}).values() for r in regs}
+        ult = max((f for f in fechas if f <= hoy), default=None)
+        out[emp] = {'ultimo_cambio': ult, 'revision': rev.get(emp)}
+    return {'hoy': hoy, 'empresas': out}
 
 
 def historial(forzar=False):
@@ -219,7 +264,7 @@ def _estado_catalogo(df):
     return out
 
 
-def registrar(dfs, fecha_iso=None):
+def registrar(dfs, fecha_iso=None, origen='manual'):
     """Compara el catálogo vivo de cada empresa con lo último guardado y escribe SOLO los cambios.
     dfs: {empresa: DataFrame}. Devuelve {empresa: {'nuevos','cambios','retirados'}}."""
     fecha_iso = a_iso(fecha_iso) or hoy_iso()
@@ -247,6 +292,8 @@ def registrar(dfs, fecha_iso=None):
             resumen[emp] = {'nuevos': n, 'cambios': c, 'retirados': r}
         if filas:
             _agregar(filas)
+        if resumen:
+            _registrar_revision(resumen, origen)
         return resumen
 
 
@@ -275,7 +322,7 @@ def registrar_si_cambio(empresa, df_vivo):
     try:
         emp = emp_clave(empresa)
         if hay_cambios_sin_registrar(emp, df_vivo):
-            registrar({emp: df_vivo})
+            registrar({emp: df_vivo}, origen='reporte')
     except Exception as e:
         print(f"[precios] no se pudo registrar automáticamente: {e}", flush=True)
 
@@ -301,6 +348,7 @@ th{font:11px 'JetBrains Mono',monospace;color:#9a9aa8;letter-spacing:.1em;text-t
 <a href="/">← Volver al sistema</a>
 <h1 style="margin-top:14px">Historial de precios</h1>
 <p class="s">Cada vez que cambias los precios del catálogo, guarda aquí una “foto” con su fecha. Los estudios usarán los precios vigentes en la fecha en que se hicieron.</p>
+<div class="c" id="est" style="display:none"><label>Estado de los precios</label><div id="eh"></div></div>
 <div class="c"><label for="f">Fecha de estos precios</label><input type="date" id="f">
 <p class="s" style="margin:10px 0 0;font-size:13px">Normalmente es hoy. Se guardan solo los precios que cambiaron.</p>
 <button id="b">Registrar precios del catálogo</button><div id="r"></div></div>
@@ -327,7 +375,22 @@ $('b').onclick=async()=>{
   }catch(e){$('r').innerHTML='<span class="er">No se pudo conectar.</span>'}
   $('b').disabled=false;lista();
 };
-lista();
+const NOM={ddaka:'Daka',ddamasco:'Damasco',mmultimax:'Multimax'};
+function dias(a,b){return Math.round((new Date(b+'T12:00')-new Date(a+'T12:00'))/864e5)}
+async function estado(){
+  try{const j=await (await fetch('/api/precios/estado')).json();
+  if(!j.success)return;
+  const e=j.empresas, hoy=j.hoy;
+  const filas=Object.keys(NOM).map(k=>{const x=e[k]||{};const u=x.ultimo_cambio;
+    const ok=u===hoy;const d=u?dias(u,hoy):null;
+    const t=!u?'Sin precios guardados':ok?'Precios de hoy ya cargados':'Usa los precios del '+f(u)+(d===1?' (ayer)':' (hace '+d+' días)');
+    const r=x.revision?'Última revisión: '+f(x.revision.fecha)+' '+x.revision.hora+' ('+(x.revision.cambios||0)+' cambios)':'Sin revisiones';
+    return `<tr><td>${NOM[k]}</td><td style="color:${ok?'#7fd69a':'#e0b055'}">● ${t}</td><td style="color:#9a9aa8">${r}</td></tr>`}).join('');
+  $('eh').innerHTML='<table><tr><th>Empresa</th><th>Precios que usa el sistema hoy</th><th>Catálogo</th></tr>'+filas+'</table>';
+  $('est').style.display='block';
+  }catch(e){}
+}
+estado();lista();
 </script></body></html>"""
 
 _JS = r"""(function(){
@@ -354,6 +417,23 @@ _JS = r"""(function(){
     }).catch(function(){});
   }
   if(e) e.addEventListener('change',carga); carga();
+  var NOM={ddaka:'Daka',ddamasco:'Damasco',mmultimax:'Multimax'};
+  function fd(i){return i.split('-').reverse().join('/')}
+  function dd(a,b){return Math.round((new Date(b+'T12:00')-new Date(a+'T12:00'))/864e5)}
+  of('/api/precios/estado').then(function(r){return r.ok?r.json():null}).then(function(j){
+    if(!j||!j.success) return;
+    var form=document.getElementById('report-form'); if(!form) return;
+    var todos=true, partes=Object.keys(NOM).map(function(k){
+      var x=j.empresas[k]||{}, u=x.ultimo_cambio, ok=u===j.hoy; if(!ok) todos=false;
+      var txt=!u?'sin precios':ok?'hoy':fd(u)+(dd(u,j.hoy)===1?' (ayer)':'');
+      var rv=x.revision?' · revisado '+fd(x.revision.fecha).slice(0,5)+' '+x.revision.hora:'';
+      return '<span style="white-space:nowrap"><b style="color:'+(ok?'#7fd69a':'#e0b055')+'">●</b> '+NOM[k]+': <b>'+txt+'</b><span style="opacity:.6">'+rv+'</span></span>';
+    });
+    var d=document.createElement('div');
+    d.style.cssText='margin:0 0 16px;padding:12px 16px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);font-size:13px;line-height:1.7;display:flex;flex-wrap:wrap;gap:6px 22px;align-items:center';
+    d.innerHTML='<span style="opacity:.7">Precios que usa el sistema'+(todos?' (actualizados hoy)':'')+':</span>'+partes.join('')+' <a href="/precios" style="color:inherit;opacity:.7;margin-left:auto">Ver historial</a>';
+    form.parentNode.insertBefore(d,form);
+  }).catch(function(){});
 })();"""
 
 
@@ -393,6 +473,19 @@ def init_precios(app, G):
         emp = emp_clave(request.args.get('empresa'))
         fechas = sorted({r[0] for regs in (h or {}).get(emp, {}).values() for r in regs}, reverse=True)
         return jsonify({'success': True, 'fechas': fechas})
+
+    @app.route('/api/precios/estado')
+    def precios_estado():
+        if not logueado():
+            return jsonify({'success': False, 'error': 'No autorizado.'}), 401
+        if not G['is_admin']():
+            return jsonify({'success': False, 'admin': False}), 403
+        if not _disponible():
+            return jsonify({'success': False, 'admin': True, 'error': 'Historial no configurado.'})
+        try:
+            return jsonify(dict(success=True, admin=True, **estado()))
+        except Exception as e:
+            return jsonify({'success': False, 'admin': True, 'error': str(e)})
 
     @app.route('/api/precios/resumen')
     def precios_resumen():

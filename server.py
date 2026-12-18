@@ -4351,7 +4351,7 @@ def sync_database():
         _msg_precios = ''
         try:
             import precios as _precios
-            _res = _precios.registrar(_dfs_sync)
+            _res = _precios.registrar(_dfs_sync, origen='sincronizar')
             _n = sum(v['nuevos'] + v['cambios'] + v['retirados'] for v in _res.values())
             if _n:
                 _msg_precios = f' Se guardaron {_n} cambios de precios en el historial.'
