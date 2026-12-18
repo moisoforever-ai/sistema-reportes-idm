@@ -142,6 +142,31 @@ def _registrar_revision(resumen, origen):
         print(f"[precios] no se pudo anotar la revisión: {e}", flush=True)
 
 
+def cambiar_fecha(actual, nueva, emp=None):
+    """Cambia la fecha de las filas guardadas con fecha `actual` (todas las empresas o solo `emp`).
+    Devuelve cuántas filas cambió."""
+    from cargador import _api
+    a, n = a_iso(actual), a_iso(nueva)
+    if not a or not n:
+        raise ValueError('Fecha no válida.')
+    if n > hoy_iso():
+        raise ValueError('La fecha nueva no puede ser futura.')
+    with _lock:
+        j = _api('GET', f"/values/{quote(HOJA + '!A:E')}?valueRenderOption=UNFORMATTED_VALUE")
+        filas = j.get('values', [])[1:]
+        col, movidas = [], 0
+        for f in filas:
+            f = list(f) + [''] * (5 - len(f))
+            v = f[0]
+            if a_iso(v) == a and (emp is None or emp_clave(f[1]) == emp):
+                v, movidas = n, movidas + 1
+            col.append([v])
+        if movidas:
+            _api('PUT', f"/values/{quote(HOJA + '!A2:A' + str(len(col) + 1))}?valueInputOption=RAW", json={"values": col})
+            _cache["t"] = 0.0
+        return movidas
+
+
 def estado():
     """Por empresa: fecha del último cambio de precios guardado y última revisión del catálogo."""
     h = historial(forzar=True) or {}
@@ -352,17 +377,18 @@ th{font:11px 'JetBrains Mono',monospace;color:#9a9aa8;letter-spacing:.1em;text-t
 <div class="c"><label for="f">Fecha de estos precios</label><input type="date" id="f">
 <p class="s" style="margin:10px 0 0;font-size:13px">Normalmente es hoy. Se guardan solo los precios que cambiaron.</p>
 <button id="b">Registrar precios del catálogo</button><div id="r"></div></div>
-<div class="c"><label>Fechas guardadas</label><div id="h">Cargando…</div></div>
+<div class="c"><label>Fechas guardadas</label><div id="h">Cargando…</div><div id="ed"></div></div>
 </div><script>
 const $=id=>document.getElementById(id);
+let ADM=false;
 const f=(iso)=>iso.split('-').reverse().join('/');
 async function lista(){
   try{const j=await (await fetch('/api/precios/resumen')).json();
   if(!j.success){$('h').textContent=j.error||'No disponible';return}
   $('f').value=j.hoy;
   if(!j.fechas.length){$('h').textContent='Todavía no hay fechas guardadas. Pulsa el botón para guardar la primera.';return}
-  $('h').innerHTML='<table><tr><th>Fecha</th><th>Daka</th><th>Damasco</th><th>Multimax</th></tr>'+
-   j.fechas.map(x=>`<tr><td>${f(x.fecha)}</td><td>${x.ddaka||'—'}</td><td>${x.ddamasco||'—'}</td><td>${x.mmultimax||'—'}</td></tr>`).join('')+'</table>'+
+  $('h').innerHTML='<table><tr><th>Fecha</th><th>Daka</th><th>Damasco</th><th>Multimax</th>'+(ADM?'<th></th>':'')+'</tr>'+
+   j.fechas.map(x=>`<tr><td>${f(x.fecha)}</td><td>${x.ddaka||'—'}</td><td>${x.ddamasco||'—'}</td><td>${x.mmultimax||'—'}</td>${ADM?`<td><a href="#" onclick="ed('${x.fecha}');return false">Cambiar fecha</a></td>`:''}</tr>`).join('')+'</table>'+
    '<p class="s" style="margin:10px 0 0;font-size:13px">Cantidad de productos con precio nuevo o cambiado ese día.</p>';
   }catch(e){$('h').textContent='No se pudo cargar.'}
 }
@@ -380,6 +406,7 @@ function dias(a,b){return Math.round((new Date(b+'T12:00')-new Date(a+'T12:00'))
 async function estado(){
   try{const j=await (await fetch('/api/precios/estado')).json();
   if(!j.success)return;
+  ADM=true;
   const e=j.empresas, hoy=j.hoy;
   const filas=Object.keys(NOM).map(k=>{const x=e[k]||{};const u=x.ultimo_cambio;
     const ok=u===hoy;const d=u?dias(u,hoy):null;
@@ -390,7 +417,21 @@ async function estado(){
   $('est').style.display='block';
   }catch(e){}
 }
-estado();lista();
+function ed(fecha){
+  $('ed').innerHTML=`<div style="margin-top:16px;padding-top:16px;border-top:1px solid #1d2030">
+  <label>Cambiar la fecha del ${f(fecha)} a</label>
+  <input type="date" id="nf" value="${fecha}" style="margin-right:10px">
+  <select id="ne" style="background:#151823;border:1px solid #262a3d;color:#fff;border-radius:10px;padding:12px 14px;font:inherit"><option value="">Todas las empresas</option><option value="ddaka">Solo Daka</option><option value="ddamasco">Solo Damasco</option><option value="mmultimax">Solo Multimax</option></select><br>
+  <button id="ng">Guardar fecha</button> <a href="#" onclick="$('ed').innerHTML='';return false" style="margin-left:14px">Cancelar</a><div id="nr" style="margin-top:12px"></div></div>`;
+  $('ng').onclick=async()=>{
+    $('ng').disabled=true;$('nr').textContent='Guardando…';
+    try{const j=await (await fetch('/api/precios/cambiar_fecha',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha_actual:fecha,nueva_fecha:$('nf').value,empresa:$('ne').value})})).json();
+      if(j.success){$('ed').innerHTML='<p class="ok" style="margin-top:14px">Listo. Se cambió la fecha de '+j.cambiadas+' precios.</p>';lista();estado()}
+      else{$('nr').innerHTML='<span class="er">'+(j.error||'Error')+'</span>';$('ng').disabled=false}
+    }catch(e){$('nr').innerHTML='<span class="er">No se pudo conectar.</span>';$('ng').disabled=false}
+  };
+}
+(async()=>{await estado();lista()})();
 </script></body></html>"""
 
 _JS = r"""(function(){
@@ -486,6 +527,25 @@ def init_precios(app, G):
             return jsonify(dict(success=True, admin=True, **estado()))
         except Exception as e:
             return jsonify({'success': False, 'admin': True, 'error': str(e)})
+
+    @app.route('/api/precios/cambiar_fecha', methods=['POST'])
+    def precios_cambiar_fecha():
+        if not logueado():
+            return jsonify({'success': False, 'error': 'No autorizado.'}), 401
+        if not G['is_admin']():
+            return jsonify({'success': False, 'error': 'Solo el administrador puede cambiar fechas.'}), 403
+        try:
+            d = request.json or {}
+            emp = d.get('empresa') or None
+            n = cambiar_fecha(d.get('fecha_actual'), d.get('nueva_fecha'), emp_clave(emp) if emp else None)
+            if not n:
+                return jsonify({'success': False, 'error': 'No había precios guardados con esa fecha.'})
+            return jsonify({'success': True, 'cambiadas': n})
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)})
+        except Exception as e:
+            app.logger.error('Error cambiando fecha de precios', exc_info=True)
+            return jsonify({'success': False, 'error': f'No se pudo cambiar: {e}'}), 400
 
     @app.route('/api/precios/resumen')
     def precios_resumen():
